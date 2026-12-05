@@ -4,73 +4,87 @@ import copy, argparse
 from slpp import slpp as lua
 from deepmerge import Merger
 
-CATALOGS = "AUTOBIOGRAPHER_CATALOGS_CHAR"
-EVENTS = "AUTOBIOGRAPHER_EVENTS_CHAR"
-GEAR = "AUTOBIOGRAPHER_GEAR_CHAR"
-INFO = "AUTOBIOGRAPHER_INFO_CHAR"
-LEVELS = "AUTOBIOGRAPHER_LEVELS_CHAR"
-NOTES = "AUTOBIOGRAPHER_NOTES_CHAR"
-SNAPSHOTS = "AUTOBIOGRAPHER_SNAPSHOTS_CHAR"
-TODOS = "AUTOBIOGRAPHER_TODOS_CHAR"
-TALES = "AUTOBIOGRAPHER_TALES_CHAR"
-TRAVEL = "AUTOBIOGRAPHER_TRAVEL_CHAR"
+CATALOGS = "AUTOBIOGRAPHER_CATALOGS_CHAR"   #1
+EVENTS = "AUTOBIOGRAPHER_EVENTS_CHAR"       #2
+GEAR = "AUTOBIOGRAPHER_GEAR_CHAR"           #3
+INFO = "AUTOBIOGRAPHER_INFO_CHAR"           #4
+LEVELS = "AUTOBIOGRAPHER_LEVELS_CHAR"       #5
+NOTES = "AUTOBIOGRAPHER_NOTES_CHAR"         #6
+SNAPSHOTS = "AUTOBIOGRAPHER_SNAPSHOTS_CHAR" #7
+TODOS = "AUTOBIOGRAPHER_TODOS_CHAR"         #8
+TALES = "AUTOBIOGRAPHER_TALES_CHAR"         #9
+TRAVEL = "AUTOBIOGRAPHER_TRAVEL_CHAR"       #10
+
+EX_CATALOGS  = 0x1
+EX_EVENTS    = 0x01
+EX_GEAR      = 0x001
+EX_INFO      = 0x0001
+EX_LEVELS    = 0x00001
+EX_NOTES     = 0x000001
+EX_SNAPSHOTS = 0x0000001
+EX_TODOS     = 0x00000001
+EX_TALES     = 0x000000001
+EX_TRAVEL    = 0x0000000001
 
 # Configure deepmerge:
 # - Merge dictionaries recursively
-# - Append lists together
+# - Dedupe and append lists together
 # - On any conflict (or fallback), overwrite with data_current's value
+def append_unique_list(merger, path, base, nxt):
+    clean_base = []
+    duplicates = 0
+
+    for item in base + nxt:
+        if item not in clean_base:
+            clean_base.append(item)
+        #else:
+        #    duplicates += 1
+
+    #if duplicates:
+        #print(f"List {path} merge: dropped {duplicates} duplicates")
+
+    return clean_base
+
 custom_merger = Merger(
     [
         (dict, ["merge"]),
-        (list, ["append"])
+        (list, append_unique_list)
     ],
     ["override"],
     ["override"]
 )
 
-conflicts = 0
-
 def read_file(filename):
     with open(filename, "r", encoding="utf-8") as f:
         return lua.decode("{" + f.read() + "}")
 
-def merge(filename_previous, filename_current):
-    global conflicts
+def write_file(data):
+    with open("merged_biography.lua", "w", encoding="utf-8") as f:
+        f.write("\n")
+        for var_name, table_data in data.items():
+            # Strip any accidental trailing spaces from the variable name
+            clean_name = var_name.strip()
+            
+            # Encode just the inner table for this specific global variable
+            encoded_table = lua.encode(table_data)
+            
+            # Write as: VAR_NAME = { ... } with a blank line after, no trailing comma
+            f.write(f"{clean_name} = {encoded_table}\n")
 
-    print(f"Merging '{filename_previous}' (previous) into '{filename_current}' (current)...")
-
-    data_previous = read_file(filename_previous)
-    data_current = read_file(filename_current)
-    #data_ancestor = read_file(filename_ancestor)
-
-    # Work on deep copies so original datasets remain untouched
-    prev = copy.deepcopy(data_previous)
-    curr = copy.deepcopy(data_current)
+# ---------------------------------------------------------
+# 3. GEAR: Deep merge "Changes", take "Snapshot" from current,
+#          then deduplicate consecutive identical items per SlotId
+# ---------------------------------------------------------
+def merge_gear(prev, curr, verbose):
     combined = {}
+    conflicts = 0
 
-    # ---------------------------------------------------------
-    # 1. CATALOGS: Deep merge, conflicts default to data_current
-    # ---------------------------------------------------------
-    combined[CATALOGS] = custom_merger.merge(prev[CATALOGS], curr[CATALOGS])
-
-    # ---------------------------------------------------------
-    # 2. EVENTS: Deep merge
-    # ---------------------------------------------------------
-    combined[EVENTS] = custom_merger.merge(prev[EVENTS], curr[EVENTS])
-
-    # ---------------------------------------------------------
-    # 3. GEAR: Deep merge "Changes", take "Snapshot" from current,
-    #          then deduplicate consecutive identical items per SlotId
-    # ---------------------------------------------------------
-    combined[GEAR] = {
+    combined = {
         "Changes": custom_merger.merge(prev[GEAR]["Changes"], curr[GEAR]["Changes"]),
         "Snapshot": curr[GEAR]["Snapshot"]
     }
 
-    # Handle both list-based and dict-based "Changes" structures safely
-    changes_raw = combined[GEAR]["Changes"]
-    is_dict_changes = isinstance(changes_raw, dict)
-    change_records = list(changes_raw.values()) if is_dict_changes else changes_raw
+    change_records = combined["Changes"]
 
     # Group records by SlotId
     by_slot = {}
@@ -94,122 +108,174 @@ def merge(filename_previous, filename_current):
 
     # Sort overall merged changes by Timestamp ascending
     deduped_changes.sort(key=lambda r: r["Timestamp"])
-    combined[GEAR]["Changes"] = deduped_changes
+    combined["Changes"] = deduped_changes
 
-    if conflicts:
-        print(f"Deduplicated {conflicts} consecutive identical GEAR changes across all SlotIds.")
-    conflicts = 0  # Reset for next section
+    if conflicts: print(f"Deduplicated {conflicts} gear changes.")
 
-    # ---------------------------------------------------------
-    # 3.1. INFO: Take latest
-    # ---------------------------------------------------------
+    if verbose:
+        try: print(f"Merging GEAR changes: {len(prev[GEAR]['Changes'])} records from left, {len(curr[GEAR]['Changes'])} recods from right, joined into {len(combined['Changes'])} records")
+        except Exception: pass
 
-    combined[INFO] = curr[INFO]
+    return combined
 
-    # ---------------------------------------------------------
-    # 4. LEVELS: Deep merge, then calculate missing TimePlayedThisLevel
-    # ---------------------------------------------------------
-    prev_levels = prev[LEVELS]
-    curr_levels = curr[LEVELS]
-    target_is_list = isinstance(curr_levels, list)
+# ---------------------------------------------------------
+# 5. LEVELS: Deep merge, then calculate missing TimePlayedThisLevel
+# ---------------------------------------------------------
+def merge_levels(prev, curr, verbose):
+    combined = {}
 
-    # Convert both to 1-based dictionaries temporarily for a safe merge
-    prev_as_dict = {i + 1: v for i, v in enumerate(prev_levels)} if isinstance(prev_levels, list) else prev_levels
-    curr_as_dict = {i + 1: v for i, v in enumerate(curr_levels)} if isinstance(curr_levels, list) else curr_levels
+    target_type = type(curr[LEVELS])
 
-    merged_dict = custom_merger.merge(prev_as_dict, curr_as_dict)
-    sorted_keys = sorted(merged_dict.keys(), key=int)
+    prev_levels = {i + 1: v for i, v in enumerate(prev[LEVELS])} if isinstance(prev[LEVELS], list) else prev[LEVELS]
+    curr_levels = {i + 1: v for i, v in enumerate(curr[LEVELS])} if isinstance(curr[LEVELS], list) else curr[LEVELS]
 
-    for i, lvl_key in enumerate(sorted_keys):
-        lvl_data = merged_dict[lvl_key]
-        if not isinstance(lvl_data, dict):
-            continue
+    combined = custom_merger.merge(prev_levels, curr_levels)
+    sorted_keys = sorted(combined.keys(), key = int)
 
-        total_time_played_at_ding = lvl_data.get("TotalTimePlayedAtDing")
-        if not lvl_data.get("TimePlayedThisLevel") and total_time_played_at_ding is not None:
+    for i, lvl in enumerate(sorted_keys):
+        lvl_data = combined[lvl]
+
+        curr_ding = lvl_data.get("TotalTimePlayedAtDing")
+        if not lvl_data.get("TimePlayedThisLevel") and curr_ding is not None:
             if i + 1 < len(sorted_keys):
-                conflicts += 1
+                next_lvl_data = combined[lvl+1]
 
-                next_lvl_data = merged_dict[sorted_keys[i + 1]]
-                if isinstance(next_lvl_data, dict):
-                    curr_ding = total_time_played_at_ding
-                    next_ding = next_lvl_data.get("TotalTimePlayedAtDing")
-                    if curr_ding is not None and next_ding is not None:
-                        lvl_data["TimePlayedThisLevel"] = next_ding - curr_ding
-                    else: 
-                        print(f"Warning: Cannot calculate TimePlayedThisLevel for level {i} due to missing or invalid TotalTimePlayedAtDing values.")
+                next_ding = next_lvl_data.get("TotalTimePlayedAtDing")
+                if curr_ding is not None and next_ding is not None and next_ding > curr_ding:
+                    print(f"Restored missing TimePlayedThisLevel for level {lvl}")
+                    lvl_data["TimePlayedThisLevel"] = next_ding - curr_ding
+                else: 
+                    print(f"Warning: Cannot calculate TimePlayedThisLevel for level {lvl} due to missing or invalid TotalTimePlayedAtDing values.")
 
-    # Write back to combined[LEVELS] in the exact same style (list or dict)
-    if target_is_list:
-        combined[LEVELS] = [merged_dict[k] for k in sorted_keys]
-    else:
-        combined[LEVELS] = {k: merged_dict[k] for k in sorted_keys}
+    if isinstance(target_type, list): combined = [combined[k] for k in combined]
 
-    if conflicts:
-        print(f"Found {conflicts} missing TimePlayedThisLevel values.")
-    conflicts = 0  # Reset for next section
+    if verbose:
+        try: print(f"Merging LEVELS: {len(prev_levels)} records from left, {len(curr_levels)} recods from right, joined into {len(combined)} records")
+        except Exception: pass
 
-    # ---------------------------------------------------------
-    # 4.1. Notes: Deep merge
-    # ---------------------------------------------------------
+    return combined
 
-    combined[NOTES] = custom_merger.merge(prev[NOTES], curr[NOTES])
+def merge_travel(prev, curr, verbose):
+    combined = {}
 
-    # ---------------------------------------------------------
-    # 5. SNAPSHOTS: Deep merge
-    # ---------------------------------------------------------
-    combined[SNAPSHOTS] = custom_merger.merge(prev[SNAPSHOTS], curr[SNAPSHOTS])
-
-    # ---------------------------------------------------------
-    # 5.1. TODOs: Deep merge
-    # ---------------------------------------------------------
-
-    combined[TODOS] = custom_merger.merge(prev[TODOS], curr[TODOS])
-
-    # ---------------------------------------------------------
-    # 5.2. TALES: Deep merge
-    # ---------------------------------------------------------
-
-    combined[TALES] = custom_merger.merge(prev[TALES], curr[TALES])
-
-    # ---------------------------------------------------------
-    # 6. TRAVEL: Deep merge if Version matches, sort Segments by StartTime
-    # ---------------------------------------------------------
     if prev[TRAVEL].get("Version") == curr[TRAVEL].get("Version"):
-        combined[TRAVEL] = custom_merger.merge(prev[TRAVEL], curr[TRAVEL])
-    else:
-        # Fallback to data_current if versions do not match
-        combined[TRAVEL] = curr[TRAVEL]
+        combined = custom_merger.merge(prev[TRAVEL], curr[TRAVEL])
+    else: combined = curr[TRAVEL]
 
-    if "Segments" in combined[TRAVEL]:
-        segments = combined[TRAVEL]["Segments"]
-        if isinstance(segments, dict):
-            segments = list(segments.values())
-        combined[TRAVEL]["Segments"] = sorted(segments, key=lambda s: s["StartTime"])
+    if "Segments" in combined: combined["Segments"] = sorted(combined["Segments"], key=lambda s: s["StartTime"])
 
-    assert combined[GEAR]["Snapshot"] == data_current[GEAR]["Snapshot"], "Sanity check failed: gear snapshot does not match latest data!"
-    print("Sanity check passed: gear snapshot matches latest data.")
+    if verbose:
+        try: print(f"Merging TRAVEL segments: {len(prev[TRAVEL]['Segments'])} records from left, {len(curr[TRAVEL]['Segments'])} recods from right, joined into {len(combined['Segments'])} records")
+        except Exception: pass
 
-    with open("merged_biography.lua", "w", encoding="utf-8") as f:
-        f.write("\n")
-        for var_name, table_data in combined.items():
-            # Strip any accidental trailing spaces from the variable name
-            clean_name = var_name.strip()
-            
-            # Encode just the inner table for this specific global variable
-            encoded_table = lua.encode(table_data)
-            
-            # Write as: VAR_NAME = { ... } with a blank line after, no trailing comma
-            f.write(f"{clean_name} = {encoded_table}\n")
+    return combined
+
+def build_flags(exclude_list):
+    flags = 0
+
+    for item in exclude_list:
+        flags += EX_CATALOGS if item == "CATALOG" else 0
+        flags += EX_EVENTS if item == "EVENTS" else 0
+        flags += EX_GEAR if item == "GEAR" else 0
+        flags += EX_INFO if item == "INFO" else 0
+        flags += EX_LEVELS if item == "LEVELS" else 0
+        flags += EX_NOTES if item == "notes" else 0
+        flags += EX_SNAPSHOTS if item == "SNAPSHOTS" else 0
+        flags += EX_TALES if item == "TALES" else 0
+        flags += EX_TODOS if item == "TODOS" else 0
+        flags += EX_TRAVEL if item == "TRAVEL" else 0
+
+    return flags
+
+def merge(filename_previous, filename_current, exclude_list = None, dry = False, verbose = False):
+    print(f"Merging '{filename_previous}' (previous) into '{filename_current}' (current)...")
+
+    flags = build_flags(exclude_list) if exclude_list else 0
+    data_previous = read_file(filename_previous)
+    data_current = read_file(filename_current)
+    #data_ancestor = read_file(filename_ancestor)
+
+    combined = {}
+
+    # ---------------------------------------------------------
+    # 1. CATALOGS: Deep merge, conflicts default to data_current
+    # ---------------------------------------------------------
+    combined[CATALOGS] = custom_merger.merge(data_previous[CATALOGS], data_current[CATALOGS]) if not flags & EX_CATALOGS else data_current[CATALOGS]
+    if verbose:
+        try: print(f"Merging CATALOGS: {len(data_previous[CATALOGS])} records from left, {len(data_current[CATALOGS])} recods from right, joined into {len(combined[CATALOGS])} records")
+        except Exception: pass
+
+    # ---------------------------------------------------------
+    # 2. EVENTS: Deep merge
+    # ---------------------------------------------------------
+    combined[EVENTS] = custom_merger.merge(data_previous[EVENTS], data_current[EVENTS]) if not flags & EX_EVENTS else data_current[EVENTS]
+    if verbose:
+        try: print(f"Merging EVENTS: {len(data_previous[EVENTS])} records from left, {len(data_current[EVENTS])} recods from right, joined into {len(combined[EVENTS])} records")
+        except Exception: pass
+
+    combined[GEAR] = merge_gear(data_previous, data_current, verbose) if not flags & EX_GEAR else data_current[GEAR]
+
+    # ---------------------------------------------------------
+    # 4. INFO: Take latest
+    # ---------------------------------------------------------
+    combined[INFO] = data_current[INFO] 
+
+    # ---------------------------------------------------------
+    # 5. LEVELS: Deep merge, then calculate missing TimePlayedThisLevel
+    # ---------------------------------------------------------
+    combined[LEVELS] = merge_levels(data_previous, data_current, verbose) if not flags & EX_LEVELS else data_current[LEVELS]
+
+    # ---------------------------------------------------------
+    # 6. Notes: Deep merge
+    # ---------------------------------------------------------
+    combined[NOTES] = custom_merger.merge(data_previous[NOTES], data_current[NOTES]) if not flags & EX_NOTES else data_current[NOTES]
+    if verbose:
+        try: print(f"Merging NOTES: {len(data_previous[NOTES])} records from left, {len(data_current[NOTES])} recods from right, joined into {len(combined[NOTES])} records")
+        except Exception: pass
+
+    # ---------------------------------------------------------
+    # 7. SNAPSHOTS: Deep merge
+    # ---------------------------------------------------------
+    combined[SNAPSHOTS] = custom_merger.merge(data_previous[SNAPSHOTS], data_current[SNAPSHOTS]) if not flags & EX_SNAPSHOTS else data_current[SNAPSHOTS]
+    if verbose:
+        try: print(f"Merging level SNAPSHOTS: {len(data_previous[SNAPSHOTS]['Levels'])} records from left, {len(data_current[SNAPSHOTS]['Levels'])} recods from right, joined into {len(combined[SNAPSHOTS]['Levels'])} records")
+        except Exception: pass
+
+    # ---------------------------------------------------------
+    # 8. TODOs: Deep merge
+    # ---------------------------------------------------------
+    combined[TODOS] = custom_merger.merge(data_previous[TODOS], data_current[TODOS]) if not flags & EX_TODOS else data_current[TODOS]
+    if verbose:
+        try: print(f"Merging TODOS: {len(data_previous[TODOS])} records from left, {len(data_current[TODOS])} recods from right, joined into {len(combined[TODOS])} records")
+        except Exception: pass
+
+    # ---------------------------------------------------------
+    # 9. TALES: Deep merge
+    # ---------------------------------------------------------
+    combined[TALES] = custom_merger.merge(data_previous[TALES], data_current[TALES]) if not flags & EX_TALES else data_current[TALES]
+    if verbose:
+        try: print(f"Merging TALES: {len(data_previous[TALES])} records from left, {len(data_current[TALES])} recods from right, joined into {len(combined[TALES])} records")
+        except Exception: pass
+
+    # ---------------------------------------------------------
+    # 10. TRAVEL: Deep merge if Version matches, sort Segments by StartTime
+    # ---------------------------------------------------------
+    combined[TRAVEL] = merge_travel(data_previous, data_current, verbose) if not flags & EX_TRAVEL else data_current[TRAVEL]
+
+    if not dry: write_file(combined)
+    else: print("Dry run, nothing saved")
 
 def main():
     parser = argparse.ArgumentParser(description="Merge two files.")
     parser.add_argument("previous_file", nargs="?", help="Path to the previous file")
     parser.add_argument("current_file", nargs="?", help="Path to the current file")
+    parser.add_argument("-e", "--exclude", action="extend", nargs="*", type=str, help="List of blocs to exclude from merging")
+    parser.add_argument("-d", "--dry", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
     if args.previous_file and args.current_file:
-        merge(args.previous_file, args.current_file)
+        merge(args.previous_file, args.current_file, args.exclude, args.dry, args.verbose)
         return
 
     if args.previous_file or args.current_file:
