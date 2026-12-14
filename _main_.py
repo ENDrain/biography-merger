@@ -3,6 +3,7 @@
 import copy, argparse
 from slpp import slpp as lua
 from deepmerge import Merger
+from enum import IntFlag
 
 CATALOGS = "AUTOBIOGRAPHER_CATALOGS_CHAR"   #1
 EVENTS = "AUTOBIOGRAPHER_EVENTS_CHAR"       #2
@@ -15,16 +16,17 @@ TODOS = "AUTOBIOGRAPHER_TODOS_CHAR"         #8
 TALES = "AUTOBIOGRAPHER_TALES_CHAR"         #9
 TRAVEL = "AUTOBIOGRAPHER_TRAVEL_CHAR"       #10
 
-EX_CATALOGS  = 0x1
-EX_EVENTS    = 0x01
-EX_GEAR      = 0x001
-EX_INFO      = 0x0001
-EX_LEVELS    = 0x00001
-EX_NOTES     = 0x000001
-EX_SNAPSHOTS = 0x0000001
-EX_TODOS     = 0x00000001
-EX_TALES     = 0x000000001
-EX_TRAVEL    = 0x0000000001
+class Exclude(IntFlag):
+    CATALOGS  = 0x1
+    EVENTS    = 0x01
+    GEAR      = 0x001
+    INFO      = 0x0001
+    LEVELS    = 0x00001
+    NOTES     = 0x000001
+    SNAPSHOTS = 0x0000001
+    TODOS     = 0x00000001
+    TALES     = 0x000000001
+    TRAVEL    = 0x0000000001
 
 # Configure deepmerge:
 # - Merge dictionaries recursively
@@ -54,10 +56,16 @@ custom_merger = Merger(
     ["override"]
 )
 
+#
+# File reading helper
+#
 def read_file(filename):
     with open(filename, "r", encoding="utf-8") as f:
         return lua.decode("{" + f.read() + "}")
 
+#
+# File writing helper
+#
 def write_file(data):
     with open("merged_biography.lua", "w", encoding="utf-8") as f:
         f.write("\n")
@@ -155,6 +163,9 @@ def merge_levels(prev, curr, verbose):
 
     return combined
 
+# ---------------------------------------------------------
+# 10. TRAVEL: Deep merge if Version matches, sort Segments by StartTime
+# ---------------------------------------------------------
 def merge_travel(prev, curr, verbose):
     combined = {}
 
@@ -170,24 +181,31 @@ def merge_travel(prev, curr, verbose):
 
     return combined
 
+#
+# Build exclusion flags from args
+#
 def build_flags(exclude_list):
     flags = 0
 
     for item in exclude_list:
-        flags += EX_CATALOGS if item == "CATALOG" else 0
-        flags += EX_EVENTS if item == "EVENTS" else 0
-        flags += EX_GEAR if item == "GEAR" else 0
-        flags += EX_INFO if item == "INFO" else 0
-        flags += EX_LEVELS if item == "LEVELS" else 0
-        flags += EX_NOTES if item == "notes" else 0
-        flags += EX_SNAPSHOTS if item == "SNAPSHOTS" else 0
-        flags += EX_TALES if item == "TALES" else 0
-        flags += EX_TODOS if item == "TODOS" else 0
-        flags += EX_TRAVEL if item == "TRAVEL" else 0
+        flags += 0x1111111111 if item == "ALL" else 0
+        flags += Exclude.CATALOGS if item == "CATALOG" else 0
+        flags += Exclude.EVENTS if item == "EVENTS" else 0
+        flags += Exclude.GEAR if item == "GEAR" else 0
+        flags += Exclude.INFO if item == "INFO" else 0
+        flags += Exclude.LEVELS if item == "LEVELS" else 0
+        flags += Exclude.NOTES if item == "notes" else 0
+        flags += Exclude.SNAPSHOTS if item == "SNAPSHOTS" else 0
+        flags += Exclude.TALES if item == "TALES" else 0
+        flags += Exclude.TODOS if item == "TODOS" else 0
+        flags += Exclude.TRAVEL if item == "TRAVEL" else 0
 
     return flags
 
-def merge(filename_previous, filename_current, exclude_list = None, dry = False, verbose = False):
+#
+# Main merging function
+#
+def merge(filename_previous: str, filename_current: str, filename_ancestor: str = None, exclude_list: str = None, dry = False, verbose = False):
     print(f"Merging '{filename_previous}' (previous) into '{filename_current}' (current)...")
 
     flags = build_flags(exclude_list) if exclude_list else 0
@@ -202,8 +220,10 @@ def merge(filename_previous, filename_current, exclude_list = None, dry = False,
     # ---------------------------------------------------------
     combined[CATALOGS] = custom_merger.merge(data_previous[CATALOGS], data_current[CATALOGS]) if not flags & EX_CATALOGS else data_current[CATALOGS]
     if verbose:
-        try: print(f"Merging CATALOGS: {len(data_previous[CATALOGS])} records from left, {len(data_current[CATALOGS])} recods from right, joined into {len(combined[CATALOGS])} records")
-        except Exception: pass
+        print("Merging CATALOGS:")
+        for k in combined[CATALOGS]:
+            try: print(f"[{k}]: {len(data_previous[CATALOGS][k])} records from left, {len(data_current[CATALOGS][k])} recods from right, joined into {len(combined[CATALOGS][k])} records")
+            except Exception: pass
 
     # ---------------------------------------------------------
     # 2. EVENTS: Deep merge
@@ -213,7 +233,11 @@ def merge(filename_previous, filename_current, exclude_list = None, dry = False,
         try: print(f"Merging EVENTS: {len(data_previous[EVENTS])} records from left, {len(data_current[EVENTS])} recods from right, joined into {len(combined[EVENTS])} records")
         except Exception: pass
 
-    combined[GEAR] = merge_gear(data_previous, data_current, verbose) if not flags & EX_GEAR else data_current[GEAR]
+    # ---------------------------------------------------------
+    # 3. GEAR: Deep merge "Changes", take "Snapshot" from current,
+    #          then deduplicate consecutive identical items per SlotId
+    # ---------------------------------------------------------
+    combined[GEAR] = merge_gear(data_previous, data_current, verbose) if not flags & Exclude.GEAR else data_current[GEAR]
 
     # ---------------------------------------------------------
     # 4. INFO: Take latest
@@ -265,21 +289,25 @@ def merge(filename_previous, filename_current, exclude_list = None, dry = False,
     if not dry: write_file(combined)
     else: print("Dry run, nothing saved")
 
+#
+# Entry point
+#
 def main():
     parser = argparse.ArgumentParser(description="Merge two files.")
-    parser.add_argument("previous_file", nargs="?", help="Path to the previous file")
-    parser.add_argument("current_file", nargs="?", help="Path to the current file")
+    parser.add_argument("prev", nargs="?", help="Path to the previous file")
+    parser.add_argument("curr", nargs="?", help="Path to the current file")
+    parser.add_argument("-a", "--anc", nargs="?", help="Path to the common ancestor file")
     parser.add_argument("-e", "--exclude", action="extend", nargs="*", type=str, help="List of blocs to exclude from merging")
     parser.add_argument("-d", "--dry", action="store_true")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
-    if args.previous_file and args.current_file:
-        merge(args.previous_file, args.current_file, args.exclude, args.dry, args.verbose)
+    if args.prev and args.curr:
+        merge(args.prev, args.curr, args.anc, args.exclude, args.dry, args.verbose)
         return
 
-    if args.previous_file or args.current_file:
-        parser.error("provide both file paths, or neither to use interactive mode")
+    if args.prev or args.curr:
+        parser.error("provide both previous and current file paths, or neither to use interactive mode")
 
     while True:
         filename_previous = input("Previous file path (or 'q' to quit): ").strip()
@@ -289,6 +317,10 @@ def main():
         filename_current = input("Current file path (or 'q' to quit): ").strip()
         if filename_current.lower() == "q":
             break
+
+        #filename_ancestor = input("Common ancestor file path (or 'q' to quit): ").strip()
+        #if filename_ancestor.lower() == "q":
+        #    break
 
         merge(filename_previous, filename_current)
 
