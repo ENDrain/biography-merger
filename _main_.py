@@ -203,6 +203,36 @@ def build_flags(exclude_list):
     return flags
 
 #
+# Find mismatching entries and IDs in CATALOGS["ItemCatalog"]
+#
+def find_mismatch(data: dict, term: str):
+    errors = 0
+    data_keys = list(data.keys())
+    for i, k in enumerate(data):
+        entry = data_keys[i]
+        id = data[k]["Id"]
+        if not id == entry:
+            print(f"Item ID mismatsh: Entry {entry}, ID {id}")
+            errors += 1
+    if not errors: print (f"No errors in [{term}] found")
+
+#
+# Diff key across dictionaries
+#
+def diff_key(anc: dict, prev: dict, curr: dict, term: str):
+    added_by_prev = prev.keys() - anc.keys()
+    added_by_curr = curr.keys() - anc.keys()
+    added_by_both = added_by_prev & added_by_curr
+    matching = len(added_by_both)
+
+    print(f"Comparing {term} with common ancestor:\n{len(added_by_prev)} keys added by previous\n{len(added_by_curr)} keys added by current")
+    print(f"{matching} matching keys", end = "")
+    if matching >0 :
+        print(f", including:\n{added_by_both}") 
+    else:
+        print("")
+
+#
 # Main merging function
 #
 def merge(filename_previous: str, filename_current: str, filename_ancestor: str = None, exclude_list: str = None, dry = False, verbose = False):
@@ -211,14 +241,15 @@ def merge(filename_previous: str, filename_current: str, filename_ancestor: str 
     flags = build_flags(exclude_list) if exclude_list else 0
     data_previous = read_file(filename_previous)
     data_current = read_file(filename_current)
-    #data_ancestor = read_file(filename_ancestor)
+    if (filename_ancestor):
+        data_ancestor = read_file(filename_ancestor)
 
     combined = {}
 
     # ---------------------------------------------------------
     # 1. CATALOGS: Deep merge, conflicts default to data_current
     # ---------------------------------------------------------
-    combined[CATALOGS] = custom_merger.merge(data_previous[CATALOGS], data_current[CATALOGS]) if not flags & EX_CATALOGS else data_current[CATALOGS]
+    combined[CATALOGS] = custom_merger.merge(data_previous[CATALOGS], data_current[CATALOGS]) if not flags & Exclude.CATALOGS else data_current[CATALOGS]
     if verbose:
         print("Merging CATALOGS:")
         for k in combined[CATALOGS]:
@@ -228,7 +259,7 @@ def merge(filename_previous: str, filename_current: str, filename_ancestor: str 
     # ---------------------------------------------------------
     # 2. EVENTS: Deep merge
     # ---------------------------------------------------------
-    combined[EVENTS] = custom_merger.merge(data_previous[EVENTS], data_current[EVENTS]) if not flags & EX_EVENTS else data_current[EVENTS]
+    combined[EVENTS] = custom_merger.merge(data_previous[EVENTS], data_current[EVENTS]) if not flags & Exclude.EVENTS else data_current[EVENTS]
     if verbose:
         try: print(f"Merging EVENTS: {len(data_previous[EVENTS])} records from left, {len(data_current[EVENTS])} recods from right, joined into {len(combined[EVENTS])} records")
         except Exception: pass
@@ -247,12 +278,12 @@ def merge(filename_previous: str, filename_current: str, filename_ancestor: str 
     # ---------------------------------------------------------
     # 5. LEVELS: Deep merge, then calculate missing TimePlayedThisLevel
     # ---------------------------------------------------------
-    combined[LEVELS] = merge_levels(data_previous, data_current, verbose) if not flags & EX_LEVELS else data_current[LEVELS]
+    combined[LEVELS] = merge_levels(data_previous, data_current, verbose) if not flags & Exclude.LEVELS else data_current[LEVELS]
 
     # ---------------------------------------------------------
     # 6. Notes: Deep merge
     # ---------------------------------------------------------
-    combined[NOTES] = custom_merger.merge(data_previous[NOTES], data_current[NOTES]) if not flags & EX_NOTES else data_current[NOTES]
+    combined[NOTES] = custom_merger.merge(data_previous[NOTES], data_current[NOTES]) if not flags & Exclude.NOTES else data_current[NOTES]
     if verbose:
         try: print(f"Merging NOTES: {len(data_previous[NOTES])} records from left, {len(data_current[NOTES])} recods from right, joined into {len(combined[NOTES])} records")
         except Exception: pass
@@ -260,15 +291,15 @@ def merge(filename_previous: str, filename_current: str, filename_ancestor: str 
     # ---------------------------------------------------------
     # 7. SNAPSHOTS: Deep merge
     # ---------------------------------------------------------
-    combined[SNAPSHOTS] = custom_merger.merge(data_previous[SNAPSHOTS], data_current[SNAPSHOTS]) if not flags & EX_SNAPSHOTS else data_current[SNAPSHOTS]
+    combined[SNAPSHOTS] = custom_merger.merge(data_previous[SNAPSHOTS], data_current[SNAPSHOTS]) if not flags & Exclude.SNAPSHOTS else data_current[SNAPSHOTS]
     if verbose:
-        try: print(f"Merging level SNAPSHOTS: {len(data_previous[SNAPSHOTS]['Levels'])} records from left, {len(data_current[SNAPSHOTS]['Levels'])} recods from right, joined into {len(combined[SNAPSHOTS]['Levels'])} records")
+        try: print(f"Merging SNAPSHOTS:\n[Levels]: {len(data_previous[SNAPSHOTS]['Levels'])} records from left, {len(data_current[SNAPSHOTS]['Levels'])} recods from right, joined into {len(combined[SNAPSHOTS]['Levels'])} records")
         except Exception: pass
 
     # ---------------------------------------------------------
     # 8. TODOs: Deep merge
     # ---------------------------------------------------------
-    combined[TODOS] = custom_merger.merge(data_previous[TODOS], data_current[TODOS]) if not flags & EX_TODOS else data_current[TODOS]
+    combined[TODOS] = custom_merger.merge(data_previous[TODOS], data_current[TODOS]) if not flags & Exclude.TODOS else data_current[TODOS]
     if verbose:
         try: print(f"Merging TODOS: {len(data_previous[TODOS])} records from left, {len(data_current[TODOS])} recods from right, joined into {len(combined[TODOS])} records")
         except Exception: pass
@@ -276,7 +307,7 @@ def merge(filename_previous: str, filename_current: str, filename_ancestor: str 
     # ---------------------------------------------------------
     # 9. TALES: Deep merge
     # ---------------------------------------------------------
-    combined[TALES] = custom_merger.merge(data_previous[TALES], data_current[TALES]) if not flags & EX_TALES else data_current[TALES]
+    combined[TALES] = custom_merger.merge(data_previous[TALES], data_current[TALES]) if not flags & Exclude.TALES else data_current[TALES]
     if verbose:
         try: print(f"Merging TALES: {len(data_previous[TALES])} records from left, {len(data_current[TALES])} recods from right, joined into {len(combined[TALES])} records")
         except Exception: pass
@@ -284,10 +315,16 @@ def merge(filename_previous: str, filename_current: str, filename_ancestor: str 
     # ---------------------------------------------------------
     # 10. TRAVEL: Deep merge if Version matches, sort Segments by StartTime
     # ---------------------------------------------------------
-    combined[TRAVEL] = merge_travel(data_previous, data_current, verbose) if not flags & EX_TRAVEL else data_current[TRAVEL]
+    combined[TRAVEL] = merge_travel(data_previous, data_current, verbose) if not flags & Exclude.TRAVEL else data_current[TRAVEL]
 
     if not dry: write_file(combined)
     else: print("Dry run, nothing saved")
+
+    find_mismatch(combined[CATALOGS]["ItemCatalog"], "ItemCatalog")
+    find_mismatch(combined[CATALOGS]["UnitCatalog"], "UnitCatalog")
+    if (filename_ancestor):
+        diff_key(data_ancestor[CATALOGS]["ItemCatalog"], data_previous[CATALOGS]["ItemCatalog"], data_current[CATALOGS]["ItemCatalog"], "ItemCatalog")
+        diff_key(data_ancestor[CATALOGS]["UnitCatalog"], data_previous[CATALOGS]["UnitCatalog"], data_current[CATALOGS]["UnitCatalog"], "UnitCatalog")
 
 #
 # Entry point
